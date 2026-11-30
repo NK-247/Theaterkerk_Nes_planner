@@ -3,6 +3,7 @@ Planner Theaterkerk Nes
 Gegevens staan in Supabase (PostgreSQL)
 """
 
+import calendar
 import html
 import io
 from datetime import date, time, datetime
@@ -14,34 +15,72 @@ from psycopg2.extras import RealDictCursor
 import streamlit as st
 
 # Start pagina
-st.set_page_config(page_title="Planner Theaterkerk Nes", page_icon="🎭", layout="centered")
+st.set_page_config(
+    page_title="Planner Theaterkerk Nes",
+    page_icon="🎭",
+    layout="centered",
+    initial_sidebar_state="expanded",
+)
 
 DAGEN = ["ma", "di", "wo", "do", "vr", "za", "zo"]
 MAANDEN = ["jan", "feb", "mrt", "apr", "mei", "jun", "jul", "aug", "sep", "okt", "nov", "dec"]
 MAANDEN_LANG = ["januari", "februari", "maart", "april", "mei", "juni", "juli",
                 "augustus", "september", "oktober", "november", "december"]
 
-# stijl: pas deze kleuren aan naar de kleuren van de website
-KLEUR_HEADER = "#1F2A37"   # donkere achtergrond van de kop en het datumblokje
-KLEUR_TITEL = "#1F2A37"    # kleur van de koppen
+# stijl: pas deze kleuren aan naar wens
+ACCENT = "#C00000"      # rood: actieve menuknop, datumblokje en vandaag in de agenda
+DONKER = "#1E1E1E"      # achtergrond van het menu en de kop
+MENU_HOVER = "#333333"  # kleur van een menuknop als je er met de muis op staat
+GEEL = "#F2C230"        # bolletje: dienst nog niet helemaal vol
+GROEN = "#2EB872"       # bolletje: dienst is vol
 LOGO_URL = "https://theaterkerknes.nl/wp-content/uploads/2023/12/theaterkerk-nes-logo-wit.svg"
 
+MENU = ["Start", "Nieuwe dienst +", "Komende diensten", "Alle diensten", "Vrijwilligers"]
 
-def toon_stijl_en_header():
+
+def toon_stijl():
     st.markdown(
         f"""
         <style>
         footer {{ visibility: hidden; }}
-        .block-container {{ max-width: 760px; padding-top: 2rem; padding-bottom: 4rem; }}
-        h1, h2, h3, h4 {{
-            font-family: Georgia, 'Times New Roman', serif;
-            color: {KLEUR_TITEL};
-        }}
-        h3 {{ margin-top: 1rem; }}
+        .block-container {{ max-width: 820px; padding-top: 2rem; padding-bottom: 4rem; }}
         .stTabs [data-baseweb="tab-list"] {{ gap: 1.5rem; }}
 
+        /* menu links (alleen zichtbaar voor de beheerder) */
+        section[data-testid="stSidebar"],
+        section[data-testid="stSidebar"] > div {{ background: {DONKER}; }}
+        section[data-testid="stSidebar"] .stButton > button {{
+            width: 100%;
+            justify-content: flex-start;
+            text-align: left;
+            border: none;
+            border-radius: 8px;
+            padding: 0.7rem 1rem;
+            min-height: 3rem;
+        }}
+        section[data-testid="stSidebar"] .stButton > button[kind="secondary"],
+        section[data-testid="stSidebar"] .stButton > button[data-testid="stBaseButton-secondary"] {{
+            background: transparent;
+            color: #E5E5E5;
+        }}
+        section[data-testid="stSidebar"] .stButton > button[kind="secondary"]:hover,
+        section[data-testid="stSidebar"] .stButton > button[data-testid="stBaseButton-secondary"]:hover {{
+            background: {MENU_HOVER};
+            color: #FFFFFF;
+        }}
+        .sb-logo {{ padding: 0.5rem 0.25rem 1.25rem 0.25rem; }}
+        .sb-logo img {{ height: 46px; }}
+        .sb-logo p {{
+            color: rgba(255, 255, 255, 0.65);
+            margin: 0.5rem 0 0 0;
+            font-size: 0.8rem;
+            letter-spacing: 0.04em;
+        }}
+
+        /* kop boven inlogscherm en vrijwilligersscherm */
         .tk-header {{
-            background: {KLEUR_HEADER};
+            background: {DONKER};
+            border-bottom: 3px solid {ACCENT};
             padding: 1.4rem 1rem;
             border-radius: 12px;
             margin-bottom: 1.5rem;
@@ -55,9 +94,10 @@ def toon_stijl_en_header():
             letter-spacing: 0.04em;
         }}
 
+        /* dienstkaarten */
         .dienst {{ display: flex; align-items: center; gap: 1rem; margin-bottom: 0.5rem; }}
         .datum-blok {{
-            background: {KLEUR_HEADER};
+            background: {ACCENT};
             color: #ffffff;
             border-radius: 10px;
             min-width: 3.8rem;
@@ -70,21 +110,76 @@ def toon_stijl_en_header():
             font-size: 0.7rem;
             text-transform: uppercase;
             letter-spacing: 0.06em;
-            opacity: 0.85;
+            opacity: 0.9;
         }}
-        .datum-blok .nr {{
-            font-family: Georgia, 'Times New Roman', serif;
-            font-size: 1.6rem;
+        .datum-blok .nr {{ font-size: 1.6rem; font-weight: 700; }}
+        .dienst-titel {{ font-size: 1.15rem; font-weight: 700; }}
+        .dienst-tijd {{ color: #B5B5B5; font-size: 0.95rem; }}
+
+        /* bolletjes: geel = nog niet vol, groen = vol */
+        .bol {{
+            width: 0.8rem; height: 0.8rem;
+            border-radius: 50%;
+            display: inline-block;
+            flex-shrink: 0;
+        }}
+        .bol.geel {{ background: {GEEL}; }}
+        .bol.groen {{ background: {GROEN}; }}
+
+        /* agenda van de maand */
+        table.agenda {{
+            width: 100%;
+            table-layout: fixed;
+            border-collapse: separate;
+            border-spacing: 4px;
+            border: none;
+        }}
+        table.agenda th {{
+            border: none;
+            background: transparent;
+            font-size: 0.75rem;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            color: #B5B5B5;
             font-weight: 600;
+            text-align: center;
+            padding: 0.25rem 0;
         }}
-        .dienst-titel {{
-            font-family: Georgia, 'Times New Roman', serif;
-            font-size: 1.15rem;
-            font-weight: 600;
-            color: {KLEUR_TITEL};
+        table.agenda td {{
+            background: rgba(255, 255, 255, 0.06);
+            border: 2px solid transparent;
+            border-radius: 8px;
+            height: 4.2rem;
+            vertical-align: top;
+            padding: 0.35rem 0.4rem;
         }}
-        .dienst-tijd {{ color: #6b7280; font-size: 0.95rem; }}
+        table.agenda td.leeg {{ background: transparent; }}
+        table.agenda td.vandaag {{ border-color: {ACCENT}; }}
+        table.agenda .dagnr {{ font-size: 0.85rem; color: #E5E5E5; }}
+        table.agenda .bollen {{ margin-top: 0.3rem; display: flex; flex-wrap: wrap; gap: 4px; }}
+
+        .legenda {{ color: #B5B5B5; font-size: 0.85rem; margin-top: 0.5rem; }}
+        .legenda .bol {{ margin: 0 0.3rem 0 0.8rem; vertical-align: middle; }}
+        .legenda .bol:first-child {{ margin-left: 0; }}
+
+        .lijst-item {{ display: flex; align-items: center; gap: 0.6rem; padding: 0.35rem 0; }}
+        .lijst-item .tijd {{ color: #B5B5B5; }}
+
+        @media (max-width: 600px) {{
+            table.agenda {{ border-spacing: 2px; }}
+            table.agenda td {{ height: 3rem; padding: 0.2rem; }}
+            table.agenda .dagnr {{ font-size: 0.75rem; }}
+            .bol {{ width: 0.6rem; height: 0.6rem; }}
+        }}
         </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def toon_header():
+    st.markdown(
+        f"""
         <div class="tk-header">
             <img src="{LOGO_URL}" alt="Theaterkerk Nes">
             <p>Vrijwilligersplanner voor Theaterkerk Nes</p>
@@ -94,7 +189,7 @@ def toon_stijl_en_header():
     )
 
 
-toon_stijl_en_header()
+toon_stijl()
 
 
 # database
@@ -245,13 +340,13 @@ def vandaag_nl() -> str:
 def begroeting() -> str:
     uur = datetime.now(ZoneInfo("Europe/Amsterdam")).hour
     if uur < 6:
-        return "Goedenacht"
+        return "Goeie nacht"
     elif uur < 12:
-        return "Goedemorgen"
+        return "Goeie moarn"
     elif uur < 18:
-        return "Goedemiddag"
+        return "Goeie middei"
     else:
-        return "Goedenavond"
+        return "Goeie jûn"
 
 
 # onderdelen van het scherm
@@ -274,6 +369,51 @@ def dienst_kop(d):
 def voortgang(aantal_ingeschreven: int, nodig: int):
     st.progress(min(aantal_ingeschreven / nodig, 1.0),
                 text=f"{aantal_ingeschreven} van {nodig} plekken bezet")
+
+
+def bol_kleur(aantal_ingeschreven: int, nodig: int) -> str:
+    """'groen' als de dienst vol is, anders 'geel'."""
+    return "groen" if aantal_ingeschreven >= nodig else "geel"
+
+
+def toon_maand_agenda(diensten, alle, jaar: int, maand: int):
+    """Maandkalender met per dag een bolletje voor elke dienst."""
+    vandaag = vandaag_nl()
+    prefix = f"{jaar}-{maand:02d}"
+
+    per_dag = {}
+    for d in diensten:
+        if d["datum"][:7] == prefix:
+            per_dag.setdefault(int(d["datum"][8:10]), []).append(d)
+
+    kop = "".join(f"<th>{dag}</th>" for dag in DAGEN)
+    rijen = ""
+    for week in calendar.monthcalendar(jaar, maand):  # weken beginnen op maandag
+        cellen = ""
+        for dag in week:
+            if dag == 0:
+                cellen += '<td class="leeg"></td>'
+                continue
+            klasse = "vandaag" if f"{prefix}-{dag:02d}" == vandaag else ""
+            bolletjes = ""
+            for d in per_dag.get(dag, []):
+                n = len(alle.get(d["id"], []))
+                bolletjes += (
+                    f'<span class="bol {bol_kleur(n, d["aantal"])}" '
+                    f'title="{html.escape(d["titel"])} · {n}/{d["aantal"]}"></span>'
+                )
+            cellen += (
+                f'<td class="{klasse}"><div class="dagnr">{dag}</div>'
+                f'<div class="bollen">{bolletjes}</div></td>'
+            )
+        rijen += f"<tr>{cellen}</tr>"
+
+    st.markdown(
+        f'<table class="agenda"><thead><tr>{kop}</tr></thead><tbody>{rijen}</tbody></table>'
+        f'<div class="legenda"><span class="bol geel"></span>nog niet helemaal ingevuld'
+        f'<span class="bol groen"></span>vol</div>',
+        unsafe_allow_html=True,
+    )
 
 
 # excel-export
@@ -308,7 +448,7 @@ def df_als_excel(df: pd.DataFrame) -> bytes:
 EXCEL_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
-# inloggen
+# inloggen en uitloggen
 def toon_login():
     st.subheader("Wolkom! Log in met je persoonlijke code")
     with st.form("login"):
@@ -323,7 +463,12 @@ def toon_login():
             st.error("Code niet herkend.")
 
 
-# beheerder scherm
+def uitloggen():
+    st.session_state.pop("gebruiker", None)
+    st.session_state.pop("beheer_pagina", None)
+
+
+# beheerder: pagina's
 def beheer_kaart(d, alle, namen):
     codes = alle.get(d["id"], [])
     with st.container(border=True):
@@ -335,6 +480,32 @@ def beheer_kaart(d, alle, namen):
             st.write("Weet je het zeker? De inschrijvingen voor deze dienst verdwijnen ook.")
             st.button("Ja, verwijderen", key=f"del_{d['id']}", type="primary",
                       on_click=verwijder_dienst, args=(d["id"],))
+
+
+def pagina_start(voornaam: str):
+    st.markdown(f"## {begroeting()} {voornaam}!")
+
+    vandaag = vandaag_nl()
+    jaar, maand = int(vandaag[:4]), int(vandaag[5:7])
+    diensten = haal_diensten()
+    alle = haal_alle_inschrijvingen()
+    deze_maand = [d for d in diensten if d["datum"][:7] == vandaag[:7]]
+
+    with st.container(border=True):
+        st.markdown(f"**Agenda {MAANDEN_LANG[maand - 1]} {jaar}**")
+        toon_maand_agenda(diensten, alle, jaar, maand)
+
+    st.markdown("#### Diensten deze maand")
+    if not deze_maand:
+        st.info("Er zijn deze maand geen diensten.")
+    for d in deze_maand:
+        n = len(alle.get(d["id"], []))
+        st.markdown(
+            f'<div class="lijst-item"><span class="bol {bol_kleur(n, d["aantal"])}"></span>'
+            f'<div><b>{mooie_datum(d["datum"])}</b> · {html.escape(d["titel"])} · {n}/{d["aantal"]} '
+            f'<span class="tijd">({d["start"]} – {d["eind"]})</span></div></div>',
+            unsafe_allow_html=True,
+        )
 
 
 def pagina_nieuwe_dienst():
@@ -456,20 +627,34 @@ def pagina_vrijwilligers():
                                   on_click=verwijder_gebruiker, args=(r["code"],))
 
 
-def toon_beheerder():
-    st.sidebar.markdown("### Beheer")
-    keuze = st.sidebar.radio(
-        "Menu",
-        ["Nieuwe dienst toevoegen", "Komende diensten", "Alle diensten", "Vrijwilligers"],
-        index=1,
-        key="beheer_menu",
-        label_visibility="collapsed",
-    )
-    if keuze == "Nieuwe dienst toevoegen":
+# beheerder: menu en pagina kiezen
+def ga_naar(pagina: str):
+    st.session_state["beheer_pagina"] = pagina
+
+
+def toon_beheerder(g):
+    huidig = st.session_state.setdefault("beheer_pagina", "Start")
+
+    with st.sidebar:
+        st.markdown(
+            f'<div class="sb-logo"><img src="{LOGO_URL}" alt="Theaterkerk Nes">'
+            f'<p>Vrijwilligersplanner</p></div>',
+            unsafe_allow_html=True,
+        )
+        for naam in MENU:
+            st.button(naam, key=f"menu_{naam}",
+                      type="primary" if naam == huidig else "secondary",
+                      on_click=ga_naar, args=(naam,))
+        st.divider()
+        st.button("Uitloggen", key="menu_uitloggen", on_click=uitloggen)
+
+    if huidig == "Start":
+        pagina_start(g["naam"].split()[0])
+    elif huidig == "Nieuwe dienst +":
         pagina_nieuwe_dienst()
-    elif keuze == "Komende diensten":
+    elif huidig == "Komende diensten":
         pagina_komende_diensten()
-    elif keuze == "Alle diensten":
+    elif huidig == "Alle diensten":
         pagina_alle_diensten()
     else:
         pagina_vrijwilligers()
@@ -531,21 +716,22 @@ def toon_vrijwilliger(code: str):
 
 # main
 if "gebruiker" not in st.session_state:
+    toon_header()
     toon_login()
 else:
     g = st.session_state["gebruiker"]
-    kop, knop = st.columns([3, 1], vertical_alignment="center")
-    kop.markdown(f"### {begroeting()}, {g['naam'].split()[0]}!")
-    if knop.button("Uitloggen", use_container_width=True):
-        del st.session_state["gebruiker"]
-        st.rerun()
-
-    if "melding" in st.session_state:
-        st.warning(st.session_state.pop("melding"))
 
     if g["rol"] == "beheerder":
-        toon_beheerder()
+        toon_beheerder(g)
     else:
+        toon_header()
+        kop, knop = st.columns([3, 1], vertical_alignment="center")
+        kop.markdown(f"### {begroeting()}, {g['naam'].split()[0]}!")
+        knop.button("Uitloggen", on_click=uitloggen, use_container_width=True)
+
+        if "melding" in st.session_state:
+            st.warning(st.session_state.pop("melding"))
+
         toon_vrijwilliger(g["code"])
 
     if g["rol"] == "beheerder":
