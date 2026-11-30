@@ -48,7 +48,7 @@ def toon_stijl_en_header():
         </style>
         <div class="tk-header">
             <img src="{LOGO_URL}" alt="Theaterkerk Nes">
-            <p>Vrijwilligersplanner · Het noordelijkste culturele bolwerk aan de vaste wal</p>
+            <p>Vrijwilligersplanner voor Theaterkerk Nes</p>
         </div>
         """,
         unsafe_allow_html=True,
