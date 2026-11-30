@@ -23,6 +23,40 @@ KLEUR_TITEL = "#1F2A37"    # kleur van de koppen
 LOGO_URL = "https://theaterkerknes.nl/wp-content/uploads/2023/12/theaterkerk-nes-logo-wit.svg"
 
 
+def toon_stijl_en_header():
+    st.markdown(
+        f"""
+        <style>
+        h1, h2, h3 {{
+            font-family: Georgia, 'Times New Roman', serif;
+            color: {KLEUR_TITEL};
+        }}
+        .tk-header {{
+            background: {KLEUR_HEADER};
+            padding: 1.4rem 1rem;
+            border-radius: 12px;
+            margin-bottom: 1.5rem;
+            text-align: center;
+        }}
+        .tk-header img {{ height: 52px; }}
+        .tk-header p {{
+            color: rgba(255, 255, 255, 0.8);
+            margin: 0.6rem 0 0 0;
+            font-size: 0.9rem;
+            letter-spacing: 0.04em;
+        }}
+        </style>
+        <div class="tk-header">
+            <img src="{LOGO_URL}" alt="Theaterkerk Nes">
+            <p>Vrijwilligersplanner · Het noordelijkste culturele bolwerk aan de vaste wal</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+toon_stijl_en_header()
+
+
 # database
 def run(sql, params=(), fetch=False):
     """Voert één query uit op Supabase. Met fetch=True krijg je de rijen terug."""
