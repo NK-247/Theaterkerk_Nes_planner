@@ -13,9 +13,14 @@ from psycopg2.extras import RealDictCursor
 import streamlit as st
 
 # Start pagina
-st.set_page_config(page_title="Planner Theaterkerk Nes", layout="centered")
+st.set_page_config(page_title="Planner Theaterkerk Nes", page_icon="🎭", layout="centered")
 
 DAGEN = ["ma", "di", "wo", "do", "vr", "za", "zo"]
+
+# stijl: pas deze kleuren aan naar de kleuren van de website
+KLEUR_HEADER = "#1F2A37"   # donkere achtergrond van de kop
+KLEUR_TITEL = "#1F2A37"    # kleur van de koppen
+LOGO_URL = "https://theaterkerknes.nl/wp-content/uploads/2023/12/theaterkerk-nes-logo-wit.svg"
 
 
 # database
