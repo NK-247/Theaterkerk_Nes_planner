@@ -3,6 +3,7 @@ Planner Theaterkerk Nes
 Gegevens staan in Supabase (PostgreSQL)
 """
 
+import html
 import io
 from datetime import date, time, datetime
 from zoneinfo import ZoneInfo
@@ -16,9 +17,10 @@ import streamlit as st
 st.set_page_config(page_title="Planner Theaterkerk Nes", page_icon="🎭", layout="centered")
 
 DAGEN = ["ma", "di", "wo", "do", "vr", "za", "zo"]
+MAANDEN = ["jan", "feb", "mrt", "apr", "mei", "jun", "jul", "aug", "sep", "okt", "nov", "dec"]
 
 # stijl: pas deze kleuren aan naar de kleuren van de website
-KLEUR_HEADER = "#1F2A37"   # donkere achtergrond van de kop
+KLEUR_HEADER = "#1F2A37"   # donkere achtergrond van de kop en het datumblokje
 KLEUR_TITEL = "#1F2A37"    # kleur van de koppen
 LOGO_URL = "https://theaterkerknes.nl/wp-content/uploads/2023/12/theaterkerk-nes-logo-wit.svg"
 
@@ -27,10 +29,15 @@ def toon_stijl_en_header():
     st.markdown(
         f"""
         <style>
-        h1, h2, h3 {{
+        footer {{ visibility: hidden; }}
+        .block-container {{ max-width: 760px; padding-top: 2rem; padding-bottom: 4rem; }}
+        h1, h2, h3, h4 {{
             font-family: Georgia, 'Times New Roman', serif;
             color: {KLEUR_TITEL};
         }}
+        h3 {{ margin-top: 1rem; }}
+        .stTabs [data-baseweb="tab-list"] {{ gap: 1.5rem; }}
+
         .tk-header {{
             background: {KLEUR_HEADER};
             padding: 1.4rem 1rem;
@@ -45,6 +52,36 @@ def toon_stijl_en_header():
             font-size: 0.9rem;
             letter-spacing: 0.04em;
         }}
+
+        .dienst {{ display: flex; align-items: center; gap: 1rem; margin-bottom: 0.5rem; }}
+        .datum-blok {{
+            background: {KLEUR_HEADER};
+            color: #ffffff;
+            border-radius: 10px;
+            min-width: 3.8rem;
+            padding: 0.5rem 0.4rem;
+            text-align: center;
+            line-height: 1.15;
+        }}
+        .datum-blok span {{ display: block; }}
+        .datum-blok .dag, .datum-blok .mnd {{
+            font-size: 0.7rem;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            opacity: 0.85;
+        }}
+        .datum-blok .nr {{
+            font-family: Georgia, 'Times New Roman', serif;
+            font-size: 1.6rem;
+            font-weight: 600;
+        }}
+        .dienst-titel {{
+            font-family: Georgia, 'Times New Roman', serif;
+            font-size: 1.15rem;
+            font-weight: 600;
+            color: {KLEUR_TITEL};
+        }}
+        .dienst-tijd {{ color: #6b7280; font-size: 0.95rem; }}
         </style>
         <div class="tk-header">
             <img src="{LOGO_URL}" alt="Theaterkerk Nes">
@@ -53,6 +90,7 @@ def toon_stijl_en_header():
         """,
         unsafe_allow_html=True,
     )
+
 
 toon_stijl_en_header()
 
@@ -95,10 +133,10 @@ def zoek_gebruiker(code: str):
     return {"code": r["code"], "naam": r["naam"], "rol": r["rol"]}
 
 
-def naam_van(code: str) -> str:
+def namen_map() -> dict:
+    """Geeft {code: naam} voor alle gebruikers, met één databasevraag."""
     df = laad_gebruikers()
-    t = df[df["code"] == code]
-    return t.iloc[0]["naam"] if not t.empty else code
+    return dict(zip(df["code"], df["naam"]))
 
 
 def voeg_gebruiker_toe(code: str, naam: str, rol: str):
@@ -144,16 +182,25 @@ def haal_diensten():
     return run("SELECT * FROM diensten ORDER BY datum, start", fetch=True)
 
 
-def haal_inschrijvingen(dienst_id):
-    rows = run("SELECT code FROM inschrijvingen WHERE dienst_id=%s",
-               (dienst_id,), fetch=True)
-    return [r["code"] for r in rows]
+def haal_alle_inschrijvingen() -> dict:
+    """Geeft {dienst_id: [codes]} voor alle diensten, met één databasevraag."""
+    rows = run("SELECT dienst_id, code FROM inschrijvingen", fetch=True)
+    uit = {}
+    for r in rows:
+        uit.setdefault(r["dienst_id"], []).append(r["code"])
+    return uit
 
 
-# datum
+# datum en begroeting
 def mooie_datum(iso: str) -> str:
     d = date.fromisoformat(iso)
     return f"{DAGEN[d.weekday()]} {d.day}-{d.month}-{d.year}"
+
+
+def vandaag_nl() -> str:
+    """Vandaag in Nederlandse tijd (de server draait op een andere tijdzone)."""
+    return datetime.now(ZoneInfo("Europe/Amsterdam")).date().isoformat()
+
 
 def begroeting() -> str:
     uur = datetime.now(ZoneInfo("Europe/Amsterdam")).hour
@@ -167,19 +214,43 @@ def begroeting() -> str:
         return "Goedenavond"
 
 
+# onderdelen van het scherm
+def dienst_kop(d):
+    """Datumblokje met titel en tijd, gebruikt door alle schermen."""
+    d_datum = date.fromisoformat(d["datum"])
+    blokje = (
+        f'<div class="datum-blok"><span class="dag">{DAGEN[d_datum.weekday()]}</span>'
+        f'<span class="nr">{d_datum.day}</span>'
+        f'<span class="mnd">{MAANDEN[d_datum.month - 1]}</span></div>'
+    )
+    st.markdown(
+        f'<div class="dienst">{blokje}'
+        f'<div><div class="dienst-titel">{html.escape(d["titel"])}</div>'
+        f'<div class="dienst-tijd">{d["start"]} – {d["eind"]}</div></div></div>',
+        unsafe_allow_html=True,
+    )
+
+
+def voortgang(aantal_ingeschreven: int, nodig: int):
+    st.progress(min(aantal_ingeschreven / nodig, 1.0),
+                text=f"{aantal_ingeschreven} van {nodig} plekken bezet")
+
+
 # excel-export
 def diensten_als_excel() -> bytes:
+    alle = haal_alle_inschrijvingen()
+    namen = namen_map()
     rijen = []
     for d in haal_diensten():
-        namen = [naam_van(c) for c in haal_inschrijvingen(d["id"])]
+        codes = alle.get(d["id"], [])
         rijen.append({
             "Datum": mooie_datum(d["datum"]),
             "Dienst": d["titel"],
             "Start": d["start"],
             "Eind": d["eind"],
             "Nodig": d["aantal"],
-            "Ingeschreven": len(namen),
-            "Namen": ", ".join(namen),
+            "Ingeschreven": len(codes),
+            "Namen": ", ".join(namen.get(c, c) for c in codes),
         })
     buf = io.BytesIO()
     pd.DataFrame(rijen).to_excel(buf, index=False, sheet_name="Diensten")
@@ -188,10 +259,10 @@ def diensten_als_excel() -> bytes:
 
 # inloggen
 def toon_login():
-    st.title("Inloggen")
+    st.subheader("Wolkom! Log in met je persoonlijke code")
     with st.form("login"):
-        code = st.text_input("Vul je persoonlijke code in", type="password")
-        ok = st.form_submit_button("Inloggen", use_container_width=True)
+        code = st.text_input("Persoonlijke code", type="password")
+        ok = st.form_submit_button("Inloggen", type="primary", use_container_width=True)
     if ok:
         gebruiker = zoek_gebruiker(code)
         if gebruiker:
@@ -202,9 +273,22 @@ def toon_login():
 
 
 # beheerder scherm
+def beheer_kaart(d, alle, namen):
+    codes = alle.get(d["id"], [])
+    with st.container(border=True):
+        dienst_kop(d)
+        voortgang(len(codes), d["aantal"])
+        st.caption("Ingeschreven: " + (", ".join(namen.get(c, c) for c in codes) if codes else "nog niemand"))
+        st.caption(f"Inschrijven kan vanaf {mooie_datum(d['open_vanaf'])}")
+        with st.popover("Dienst verwijderen"):
+            st.write("Weet je het zeker? De inschrijvingen voor deze dienst verdwijnen ook.")
+            st.button("Ja, verwijderen", key=f"del_{d['id']}", type="primary",
+                      on_click=verwijder_dienst, args=(d["id"],))
+
+
 def toon_beheerder():
     tab_nieuw, tab_overzicht, tab_mensen = st.tabs(
-        [" Nieuwe dienst", " Overzicht", " Vrijwilligers"]
+        ["Nieuwe dienst", "Overzicht", "Vrijwilligers"]
     )
 
     with tab_nieuw:
@@ -218,7 +302,8 @@ def toon_beheerder():
             open_vanaf = st.date_input(
                 "Inschrijven mogelijk vanaf", value=date.today(), format="DD-MM-YYYY"
             )
-            opslaan = st.form_submit_button("Dienst opslaan", use_container_width=True)
+            opslaan = st.form_submit_button("Dienst opslaan", type="primary",
+                                            use_container_width=True)
         if opslaan:
             if not titel.strip():
                 st.error("Geef de dienst een naam.")
@@ -229,31 +314,30 @@ def toon_beheerder():
                 st.success("Dienst opgeslagen.")
 
     with tab_overzicht:
+        vandaag = vandaag_nl()
+        diensten = haal_diensten()
+        alle = haal_alle_inschrijvingen()
+        namen = namen_map()
+        komend = [d for d in diensten if d["datum"] >= vandaag]
+        voorbij = [d for d in diensten if d["datum"] < vandaag]
+
         st.download_button(
             "Download diensten als Excel",
             data=diensten_als_excel(),
             file_name="diensten.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
-        diensten = haal_diensten()
-        if not diensten:
-            st.info("Nog geen diensten.")
-        for d in diensten:
-            namen = [naam_van(c) for c in haal_inschrijvingen(d["id"])]
-            vol = len(namen) >= d["aantal"]
-            icoon = "🟢" if vol else "🟡"
-            with st.expander(
-                f"{icoon} {mooie_datum(d['datum'])} · {d['titel']} · {len(namen)}/{d['aantal']}"
-            ):
-                st.write(f"**Tijd:** {d['start']} – {d['eind']}")
-                st.write(f"**Inschrijven vanaf:** {mooie_datum(d['open_vanaf'])}")
-                st.write("**Ingeschreven:** " + (", ".join(namen) if namen else "nog niemand"))
-                st.button(
-                    "Dienst verwijderen",
-                    key=f"del_{d['id']}",
-                    on_click=verwijder_dienst,
-                    args=(d["id"],),
-                )
+
+        st.subheader("Komende diensten")
+        if not komend:
+            st.info("Nog geen komende diensten.")
+        for d in komend:
+            beheer_kaart(d, alle, namen)
+
+        if voorbij:
+            with st.expander(f"Afgelopen diensten ({len(voorbij)})"):
+                for d in reversed(voorbij):
+                    beheer_kaart(d, alle, namen)
 
     with tab_mensen:
         st.subheader("Nieuwe vrijwilliger toevoegen")
@@ -261,7 +345,8 @@ def toon_beheerder():
             naam = st.text_input("Naam")
             code = st.text_input("Wachtwoord (persoonlijke code)")
             rol = st.selectbox("Rol", ["vrijwilliger", "beheerder"])
-            toevoegen = st.form_submit_button("Toevoegen", use_container_width=True)
+            toevoegen = st.form_submit_button("Toevoegen", type="primary",
+                                              use_container_width=True)
         if toevoegen:
             code = code.strip()
             bestaande = laad_gebruikers()
@@ -275,56 +360,68 @@ def toon_beheerder():
 
         st.subheader("Huidige vrijwilligers")
         for _, r in laad_gebruikers().iterrows():
-            c1, c2 = st.columns([3, 1])
-            c1.write(f"{r['naam']} ({r['rol']})")
-            if r["code"] != st.session_state["gebruiker"]["code"]:
-                c2.button("Verwijderen", key=f"delg_{r['code']}",
-                          on_click=verwijder_gebruiker, args=(r["code"],))
+            with st.container(border=True):
+                st.markdown(f"**{r['naam']}**")
+                st.caption(r["rol"])
+                if r["code"] != st.session_state["gebruiker"]["code"]:
+                    with st.popover("Verwijderen"):
+                        st.write(f"Weet je zeker dat je {r['naam']} wilt verwijderen?")
+                        st.button("Ja, verwijderen", key=f"delg_{r['code']}", type="primary",
+                                  on_click=verwijder_gebruiker, args=(r["code"],))
 
 
 # vrijwilliger scherm
 def toon_vrijwilliger(code: str):
-    vandaag = date.today().isoformat()
+    vandaag = vandaag_nl()
     diensten = haal_diensten()
+    alle = haal_alle_inschrijvingen()
 
     open_diensten = [d for d in diensten if d["open_vanaf"] <= vandaag and d["datum"] >= vandaag]
     nog_niet_open = [d for d in diensten if d["open_vanaf"] > vandaag]
+    mijn = [d for d in diensten if code in alle.get(d["id"], []) and d["datum"] >= vandaag]
 
-    st.subheader("Open diensten")
-    if not open_diensten:
-        st.info("Er zijn nu geen diensten waarvoor je je kunt inschrijven.")
+    tab_open, tab_mijn, tab_binnenkort = st.tabs(
+        ["Open diensten", f"Mijn diensten ({len(mijn)})", "Binnenkort open"]
+    )
 
-    for d in open_diensten:
-        ingeschreven = haal_inschrijvingen(d["id"])
-        ik_sta_erin = code in ingeschreven
-        vol = len(ingeschreven) >= d["aantal"]
-        with st.container(border=True):
-            st.markdown(f"**{d['titel']}**")
-            st.write(f"{mooie_datum(d['datum'])} · {d['start']} – {d['eind']}")
-            st.progress(min(len(ingeschreven) / d["aantal"], 1.0),
-                        text=f"{len(ingeschreven)} van {d['aantal']} plekken bezet")
-            if ik_sta_erin:
-                st.button("Uitschrijven", key=f"uit_{d['id']}", on_click=uitschrijven,
+    with tab_open:
+        if not open_diensten:
+            st.info("Er zijn nu geen diensten waarvoor je je kunt inschrijven.")
+        for d in open_diensten:
+            ingeschreven = alle.get(d["id"], [])
+            ik_sta_erin = code in ingeschreven
+            vol = len(ingeschreven) >= d["aantal"]
+            with st.container(border=True):
+                dienst_kop(d)
+                voortgang(len(ingeschreven), d["aantal"])
+                if ik_sta_erin:
+                    st.caption("✓ Je staat op deze dienst")
+                    st.button("Uitschrijven", key=f"uit_{d['id']}", on_click=uitschrijven,
+                              args=(d["id"], code), use_container_width=True)
+                elif vol:
+                    st.button("Vol", key=f"vol_{d['id']}", disabled=True,
+                              use_container_width=True)
+                else:
+                    st.button("Inschrijven", key=f"in_{d['id']}", type="primary",
+                              on_click=inschrijven, args=(d["id"], code),
+                              use_container_width=True)
+
+    with tab_mijn:
+        if not mijn:
+            st.info("Je staat nog nergens voor ingeschreven.")
+        for d in mijn:
+            with st.container(border=True):
+                dienst_kop(d)
+                st.button("Uitschrijven", key=f"mijnuit_{d['id']}", on_click=uitschrijven,
                           args=(d["id"], code), use_container_width=True)
-            elif vol:
-                st.button("Vol", key=f"vol_{d['id']}", disabled=True, use_container_width=True)
-            else:
-                st.button("Inschrijven", key=f"in_{d['id']}", type="primary",
-                          on_click=inschrijven, args=(d["id"], code),
-                          use_container_width=True)
 
-    mijn = [d for d in diensten if code in haal_inschrijvingen(d["id"])]
-    st.subheader("Mijn diensten")
-    if not mijn:
-        st.caption("Je staat nog nergens voor ingeschreven.")
-    for d in mijn:
-        st.write(f" {mooie_datum(d['datum'])} · {d['start']} – {d['eind']} · {d['titel']}")
-
-    if nog_niet_open:
-        st.subheader("Binnenkort open")
+    with tab_binnenkort:
+        if not nog_niet_open:
+            st.info("Er zijn geen diensten die binnenkort open gaan.")
         for d in nog_niet_open:
-            st.caption(f"{d['titel']} ({mooie_datum(d['datum'])}) – "
-                       f"inschrijven kan vanaf {mooie_datum(d['open_vanaf'])}")
+            with st.container(border=True):
+                dienst_kop(d)
+                st.caption(f"Inschrijven kan vanaf {mooie_datum(d['open_vanaf'])}")
 
 
 # main
@@ -332,9 +429,9 @@ if "gebruiker" not in st.session_state:
     toon_login()
 else:
     g = st.session_state["gebruiker"]
-    kop, knop = st.columns([3, 1])
-    kop.markdown(f"{begroeting()}, **{g['naam'].split()[0]}**!")
-    if knop.button("Uitloggen"):
+    kop, knop = st.columns([3, 1], vertical_alignment="center")
+    kop.markdown(f"### {begroeting()}, {g['naam'].split()[0]}!")
+    if knop.button("Uitloggen", use_container_width=True):
         del st.session_state["gebruiker"]
         st.rerun()
 
