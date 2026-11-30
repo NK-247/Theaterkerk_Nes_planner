@@ -2,8 +2,10 @@
 Planner Theaterkerk Nes
 Gegevens staan in Supabase (PostgreSQL)
 """
+
 import io
-from datetime import date, time
+from datetime import date, time, datetime
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import psycopg2
@@ -113,6 +115,17 @@ def haal_inschrijvingen(dienst_id):
 def mooie_datum(iso: str) -> str:
     d = date.fromisoformat(iso)
     return f"{DAGEN[d.weekday()]} {d.day}-{d.month}-{d.year}"
+
+def begroeting() -> str:
+    uur = datetime.now(ZoneInfo("Europe/Amsterdam")).hour
+    if uur < 6:
+        return "Goedenacht"
+    elif uur < 12:
+        return "Goedemorgen"
+    elif uur < 18:
+        return "Goedemiddag"
+    else:
+        return "Goedenavond"
 
 
 # excel-export
@@ -281,7 +294,7 @@ if "gebruiker" not in st.session_state:
 else:
     g = st.session_state["gebruiker"]
     kop, knop = st.columns([3, 1])
-    kop.markdown(f"{g['naam']}")
+    kop.markdown(f"{begroeting()}, **{g['naam'].split()[0]}**!")
     if knop.button("Uitloggen"):
         del st.session_state["gebruiker"]
         st.rerun()
