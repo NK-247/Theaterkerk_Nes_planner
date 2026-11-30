@@ -18,6 +18,8 @@ st.set_page_config(page_title="Planner Theaterkerk Nes", page_icon="🎭", layou
 
 DAGEN = ["ma", "di", "wo", "do", "vr", "za", "zo"]
 MAANDEN = ["jan", "feb", "mrt", "apr", "mei", "jun", "jul", "aug", "sep", "okt", "nov", "dec"]
+MAANDEN_LANG = ["januari", "februari", "maart", "april", "mei", "juni", "juli",
+                "augustus", "september", "oktober", "november", "december"]
 
 # stijl: pas deze kleuren aan naar de kleuren van de website
 KLEUR_HEADER = "#1F2A37"   # donkere achtergrond van de kop en het datumblokje
@@ -108,6 +110,18 @@ def run(sql, params=(), fetch=False):
         conn.close()
 
 
+def run_meerdere(queries):
+    """Voert meerdere queries in één keer uit: ze lukken allemaal of geen enkele."""
+    conn = psycopg2.connect(st.secrets["db"]["url"], cursor_factory=RealDictCursor)
+    try:
+        with conn:
+            with conn.cursor() as cur:
+                for sql, params in queries:
+                    cur.execute(sql, params)
+    finally:
+        conn.close()
+
+
 # gebruikers
 def laad_gebruikers() -> pd.DataFrame:
     rows = run("SELECT code, naam, rol FROM gebruikers", fetch=True)
@@ -145,8 +159,34 @@ def voeg_gebruiker_toe(code: str, naam: str, rol: str):
 
 
 def verwijder_gebruiker(code: str):
-    run("DELETE FROM inschrijvingen WHERE code=%s", (code,))
-    run("DELETE FROM gebruikers WHERE code=%s", (code,))
+    run_meerdere([
+        ("DELETE FROM inschrijvingen WHERE code=%s", (code,)),
+        ("DELETE FROM gebruikers WHERE code=%s", (code,)),
+    ])
+
+
+def wijzig_code(oude_code: str, nieuwe_code: str):
+    """Geeft een vrijwilliger een nieuw wachtwoord. Inschrijvingen gaan mee."""
+    run_meerdere([
+        ("UPDATE inschrijvingen SET code=%s WHERE code=%s", (nieuwe_code, oude_code)),
+        ("UPDATE gebruikers SET code=%s WHERE code=%s", (nieuwe_code, oude_code)),
+    ])
+
+
+def wachtwoord_wijzigen(oude_code: str):
+    """Wordt aangeroepen door de knop 'Opslaan' bij Wachtwoord wijzigen."""
+    nieuw = st.session_state.get(f"nw_{oude_code}", "").strip()
+    if not nieuw:
+        st.session_state["beheer_melding"] = ("error", "Vul een nieuw wachtwoord in.")
+        return
+    bestaande = laad_gebruikers()
+    if nieuw.lower() in bestaande["code_norm"].values and nieuw.lower() != oude_code.lower():
+        st.session_state["beheer_melding"] = ("error", "Dit wachtwoord is al in gebruik. Kies een ander.")
+        return
+    wijzig_code(oude_code, nieuw)
+    if st.session_state["gebruiker"]["code"] == oude_code:  # de beheerder wijzigt zijn eigen wachtwoord
+        st.session_state["gebruiker"]["code"] = nieuw
+    st.session_state["beheer_melding"] = ("success", "Het wachtwoord is gewijzigd.")
 
 
 # diensten
@@ -237,11 +277,10 @@ def voortgang(aantal_ingeschreven: int, nodig: int):
 
 
 # excel-export
-def diensten_als_excel() -> bytes:
-    alle = haal_alle_inschrijvingen()
-    namen = namen_map()
+def diensten_df(lijst, alle, namen) -> pd.DataFrame:
+    """Maakt een tabel van een lijst diensten (voor het scherm en voor Excel)."""
     rijen = []
-    for d in haal_diensten():
+    for d in lijst:
         codes = alle.get(d["id"], [])
         rijen.append({
             "Datum": mooie_datum(d["datum"]),
@@ -252,9 +291,21 @@ def diensten_als_excel() -> bytes:
             "Ingeschreven": len(codes),
             "Namen": ", ".join(namen.get(c, c) for c in codes),
         })
+    return pd.DataFrame(rijen)
+
+
+def df_als_excel(df: pd.DataFrame) -> bytes:
     buf = io.BytesIO()
-    pd.DataFrame(rijen).to_excel(buf, index=False, sheet_name="Diensten")
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        df.to_excel(writer, index=False, sheet_name="Diensten")
+        ws = writer.sheets["Diensten"]
+        for kolom in ws.columns:  # kolombreedte aanpassen aan de inhoud
+            breedte = max(len(str(c.value)) if c.value is not None else 0 for c in kolom)
+            ws.column_dimensions[kolom[0].column_letter].width = min(breedte + 2, 50)
     return buf.getvalue()
+
+
+EXCEL_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 # inloggen
@@ -286,61 +337,89 @@ def beheer_kaart(d, alle, namen):
                       on_click=verwijder_dienst, args=(d["id"],))
 
 
-def toon_beheerder():
-    tab_nieuw, tab_overzicht, tab_mensen = st.tabs(
-        ["Nieuwe dienst", "Overzicht", "Vrijwilligers"]
+def pagina_nieuwe_dienst():
+    st.subheader("Nieuwe dienst toevoegen")
+    with st.form("nieuwe_dienst", clear_on_submit=True):
+        titel = st.text_input("Naam van de dienst", placeholder="Bijv. Evenement zaterdag")
+        datum = st.date_input("Datum van de dienst", value=date.today(), format="DD-MM-YYYY")
+        c1, c2 = st.columns(2)
+        start = c1.time_input("Starttijd", value=time(9, 0), step=900)
+        eind = c2.time_input("Eindtijd", value=time(17, 0), step=900)
+        aantal = st.number_input("Aantal personen nodig", min_value=1, value=2, step=1)
+        open_vanaf = st.date_input(
+            "Inschrijven mogelijk vanaf", value=date.today(), format="DD-MM-YYYY"
+        )
+        opslaan = st.form_submit_button("Dienst opslaan", type="primary",
+                                        use_container_width=True)
+    if opslaan:
+        if not titel.strip():
+            st.error("Geef de dienst een naam.")
+        elif open_vanaf > datum:
+            st.error("De inschrijving kan niet pas openen ná de dienst.")
+        else:
+            maak_dienst(titel.strip(), datum, start, eind, int(aantal), open_vanaf)
+            st.success("Dienst opgeslagen.")
+
+
+def pagina_komende_diensten():
+    st.subheader("Komende diensten")
+    vandaag = vandaag_nl()
+    alle = haal_alle_inschrijvingen()
+    namen = namen_map()
+    komend = [d for d in haal_diensten() if d["datum"] >= vandaag]
+    if not komend:
+        st.info("Nog geen komende diensten.")
+    for d in komend:
+        beheer_kaart(d, alle, namen)
+
+
+def pagina_alle_diensten():
+    st.subheader("Alle diensten")
+    diensten = haal_diensten()
+    if not diensten:
+        st.info("Nog geen diensten.")
+        return
+
+    alle = haal_alle_inschrijvingen()
+    namen = namen_map()
+
+    st.download_button(
+        "Download alle diensten als Excel",
+        data=df_als_excel(diensten_df(diensten, alle, namen)),
+        file_name="diensten_alle.xlsx",
+        mime=EXCEL_MIME,
     )
 
-    with tab_nieuw:
-        with st.form("nieuwe_dienst", clear_on_submit=True):
-            titel = st.text_input("Naam van de dienst", placeholder="Bijv. Evenement zaterdag")
-            datum = st.date_input("Datum van de dienst", value=date.today(), format="DD-MM-YYYY")
-            c1, c2 = st.columns(2)
-            start = c1.time_input("Starttijd", value=time(9, 0), step=900)
-            eind = c2.time_input("Eindtijd", value=time(17, 0), step=900)
-            aantal = st.number_input("Aantal personen nodig", min_value=1, value=2, step=1)
-            open_vanaf = st.date_input(
-                "Inschrijven mogelijk vanaf", value=date.today(), format="DD-MM-YYYY"
+    # groeperen per maand (datum staat als 'JJJJ-MM-DD', dus de eerste 7 tekens zijn jaar-maand)
+    per_maand = {}
+    for d in diensten:
+        per_maand.setdefault(d["datum"][:7], []).append(d)
+
+    huidige_maand = vandaag_nl()[:7]
+    for sleutel in sorted(per_maand, reverse=True):
+        lijst = per_maand[sleutel]
+        jaar, maand = int(sleutel[:4]), int(sleutel[5:7])
+        titel = f"{MAANDEN_LANG[maand - 1].capitalize()} {jaar}"
+        with st.expander(f"{titel} · {len(lijst)} diensten", expanded=(sleutel == huidige_maand)):
+            df = diensten_df(lijst, alle, namen)
+            st.dataframe(df, hide_index=True)
+            st.download_button(
+                f"Download {titel} als Excel",
+                data=df_als_excel(df),
+                file_name=f"diensten_{sleutel}.xlsx",
+                mime=EXCEL_MIME,
+                key=f"dl_{sleutel}",
             )
-            opslaan = st.form_submit_button("Dienst opslaan", type="primary",
-                                            use_container_width=True)
-        if opslaan:
-            if not titel.strip():
-                st.error("Geef de dienst een naam.")
-            elif open_vanaf > datum:
-                st.error("De inschrijving kan niet pas openen ná de dienst.")
-            else:
-                maak_dienst(titel.strip(), datum, start, eind, int(aantal), open_vanaf)
-                st.success("Dienst opgeslagen.")
 
-    with tab_overzicht:
-        vandaag = vandaag_nl()
-        diensten = haal_diensten()
-        alle = haal_alle_inschrijvingen()
-        namen = namen_map()
-        komend = [d for d in diensten if d["datum"] >= vandaag]
-        voorbij = [d for d in diensten if d["datum"] < vandaag]
 
-        st.download_button(
-            "Download diensten als Excel",
-            data=diensten_als_excel(),
-            file_name="diensten.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        )
+def pagina_vrijwilligers():
+    st.subheader("Vrijwilligers")
 
-        st.subheader("Komende diensten")
-        if not komend:
-            st.info("Nog geen komende diensten.")
-        for d in komend:
-            beheer_kaart(d, alle, namen)
+    if "beheer_melding" in st.session_state:
+        soort, tekst = st.session_state.pop("beheer_melding")
+        (st.success if soort == "success" else st.error)(tekst)
 
-        if voorbij:
-            with st.expander(f"Afgelopen diensten ({len(voorbij)})"):
-                for d in reversed(voorbij):
-                    beheer_kaart(d, alle, namen)
-
-    with tab_mensen:
-        st.subheader("Nieuwe vrijwilliger toevoegen")
+    with st.expander("Nieuwe vrijwilliger toevoegen"):
         with st.form("nieuwe_gebruiker", clear_on_submit=True):
             naam = st.text_input("Naam")
             code = st.text_input("Wachtwoord (persoonlijke code)")
@@ -358,16 +437,42 @@ def toon_beheerder():
                 voeg_gebruiker_toe(code, naam.strip(), rol)
                 st.success(f"{naam.strip()} is toegevoegd.")
 
-        st.subheader("Huidige vrijwilligers")
-        for _, r in laad_gebruikers().iterrows():
-            with st.container(border=True):
-                st.markdown(f"**{r['naam']}**")
-                st.caption(r["rol"])
+    st.markdown("#### Huidige vrijwilligers")
+    for _, r in laad_gebruikers().iterrows():
+        with st.container(border=True):
+            st.markdown(f"**{r['naam']}**")
+            st.caption(r["rol"])
+            c1, c2 = st.columns(2)
+            with c1:
+                with st.popover("Wachtwoord wijzigen"):
+                    st.text_input(f"Nieuw wachtwoord voor {r['naam']}", key=f"nw_{r['code']}")
+                    st.button("Opslaan", key=f"nwknop_{r['code']}", type="primary",
+                              on_click=wachtwoord_wijzigen, args=(r["code"],))
+            with c2:
                 if r["code"] != st.session_state["gebruiker"]["code"]:
                     with st.popover("Verwijderen"):
                         st.write(f"Weet je zeker dat je {r['naam']} wilt verwijderen?")
                         st.button("Ja, verwijderen", key=f"delg_{r['code']}", type="primary",
                                   on_click=verwijder_gebruiker, args=(r["code"],))
+
+
+def toon_beheerder():
+    st.sidebar.markdown("### Beheer")
+    keuze = st.sidebar.radio(
+        "Menu",
+        ["Nieuwe dienst toevoegen", "Komende diensten", "Alle diensten", "Vrijwilligers"],
+        index=1,
+        key="beheer_menu",
+        label_visibility="collapsed",
+    )
+    if keuze == "Nieuwe dienst toevoegen":
+        pagina_nieuwe_dienst()
+    elif keuze == "Komende diensten":
+        pagina_komende_diensten()
+    elif keuze == "Alle diensten":
+        pagina_alle_diensten()
+    else:
+        pagina_vrijwilligers()
 
 
 # vrijwilliger scherm
@@ -437,6 +542,11 @@ else:
 
     if "melding" in st.session_state:
         st.warning(st.session_state.pop("melding"))
+
+    if g["rol"] == "beheerder":
+        toon_beheerder()
+    else:
+        toon_vrijwilliger(g["code"])
 
     if g["rol"] == "beheerder":
         toon_beheerder()
