@@ -733,8 +733,3 @@ else:
             st.warning(st.session_state.pop("melding"))
 
         toon_vrijwilliger(g["code"])
-
-    if g["rol"] == "beheerder":
-        toon_beheerder()
-    else:
-        toon_vrijwilliger(g["code"])
