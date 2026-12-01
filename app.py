@@ -36,7 +36,7 @@ GROEN = "#2EB872"       # bolletje: dienst is vol
 LOGO_URL = "https://theaterkerknes.nl/wp-content/uploads/2023/12/theaterkerk-nes-logo-wit.svg"
 
 MENU = ["Start", "Nieuwe dienst +", "Komende diensten", "Alle diensten", "Vrijwilligers"]
-
+TIJDEN = [f"{uur:02d}:{min:02d}" for uur in range(24) for min in (0, 30)]
 
 def toon_stijl():
     st.markdown(
@@ -288,8 +288,7 @@ def wachtwoord_wijzigen(oude_code: str):
 def maak_dienst(titel, datum, start, eind, aantal, open_vanaf):
     run("""INSERT INTO diensten (titel, datum, start, eind, aantal, open_vanaf)
            VALUES (%s, %s, %s, %s, %s, %s)""",
-        (titel, datum.isoformat(), start.strftime("%H:%M"),
-         eind.strftime("%H:%M"), aantal, open_vanaf.isoformat()))
+        (titel, datum.isoformat(), start, eind, aantal, open_vanaf.isoformat()))
 
 
 def verwijder_dienst(dienst_id):
@@ -514,8 +513,8 @@ def pagina_nieuwe_dienst():
         titel = st.text_input("Naam van de dienst", placeholder="Bijv. Evenement zaterdag")
         datum = st.date_input("Datum van de dienst", value=date.today(), format="DD-MM-YYYY")
         c1, c2 = st.columns(2)
-        start = c1.time_input("Starttijd", value=time(9, 0), step=900)
-        eind = c2.time_input("Eindtijd", value=time(17, 0), step=900)
+        start = c1.selectbox("Starttijd", TIJDEN, index=TIJDEN.index("09:00"))
+        eind = c2.selectbox("Eindtijd", TIJDEN, index=TIJDEN.index("17:00"))
         aantal = st.number_input("Aantal personen nodig", min_value=1, value=2, step=1)
         open_vanaf = st.date_input(
             "Inschrijven mogelijk vanaf", value=date.today(), format="DD-MM-YYYY"
@@ -525,6 +524,8 @@ def pagina_nieuwe_dienst():
     if opslaan:
         if not titel.strip():
             st.error("Geef de dienst een naam.")
+        elif eind <= start:
+            st.error("De eindtijd moet na de starttijd liggen.")
         elif open_vanaf > datum:
             st.error("De inschrijving kan niet pas openen ná de dienst.")
         else:
