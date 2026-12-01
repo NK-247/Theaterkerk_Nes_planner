@@ -468,17 +468,116 @@ def uitloggen():
 
 
 # beheerder: pagina's
+def wijzig_dienst(dienst_id, titel, datum, start, eind, aantal, open_vanaf):
+    run("""UPDATE diensten
+           SET titel=%s, datum=%s, start=%s, eind=%s, aantal=%s, open_vanaf=%s
+           WHERE id=%s""",
+        (titel, datum.isoformat(), start, eind, aantal, open_vanaf.isoformat(), dienst_id))
+
+
+def tijd_opties(*extra):
+    """Hele en halve uren, plus eventuele andere tijden die al in een dienst staan."""
+    return sorted(set(TIJDEN) | set(extra))
+
+
+def open_dialoog(soort: str, dienst_id: int):
+    """Onthoudt welk venster (wijzigen of verwijderen) geopend moet worden."""
+    st.session_state["dialoog"] = (soort, dienst_id)
+
+
+@st.dialog("Dienst wijzigen", width="large")
+def dialoog_wijzigen(d, aantal_ingeschreven):
+    opties = tijd_opties(d["start"], d["eind"])
+    with st.form(f"wijzig_form_{d['id']}"):
+        titel = st.text_input("Naam van de dienst", value=d["titel"])
+        datum = st.date_input("Datum van de dienst", value=date.fromisoformat(d["datum"]),
+                              format="DD-MM-YYYY")
+        c1, c2 = st.columns(2)
+        start = c1.selectbox("Starttijd", opties, index=opties.index(d["start"]))
+        eind = c2.selectbox("Eindtijd", opties, index=opties.index(d["eind"]))
+        aantal = st.number_input("Aantal personen nodig", min_value=1,
+                                 value=int(d["aantal"]), step=1)
+        open_vanaf = st.date_input("Inschrijven mogelijk vanaf",
+                                   value=date.fromisoformat(d["open_vanaf"]),
+                                   format="DD-MM-YYYY")
+        opslaan = st.form_submit_button("Wijzigingen opslaan", type="primary",
+                                        use_container_width=True)
+    if aantal_ingeschreven:
+        st.caption(f"Er staan nu {aantal_ingeschreven} vrijwilligers ingeschreven. "
+                   f"Zij blijven ingeschreven.")
+    if opslaan:
+        if not titel.strip():
+            st.error("Geef de dienst een naam.")
+        elif eind <= start:
+            st.error("De eindtijd moet na de starttijd liggen.")
+        elif open_vanaf > datum:
+            st.error("De inschrijving kan niet pas openen ná de dienst.")
+        elif int(aantal) < aantal_ingeschreven:
+            st.error(f"Er staan al {aantal_ingeschreven} mensen ingeschreven. "
+                     f"Het aantal kan niet lager zijn.")
+        else:
+            wijzig_dienst(d["id"], titel.strip(), datum, start, eind, int(aantal), open_vanaf)
+            st.rerun()
+
+
+@st.dialog("Dienst verwijderen")
+def dialoog_verwijderen(d, aantal_ingeschreven):
+    st.write(f"Weet je zeker dat je **{d['titel']}** op {mooie_datum(d['datum'])} "
+             f"wilt verwijderen?")
+    if aantal_ingeschreven:
+        st.warning(f"Er staan {aantal_ingeschreven} vrijwilligers ingeschreven. "
+                   f"Hun inschrijvingen verdwijnen ook.")
+    c1, c2 = st.columns(2)
+    if c1.button("Ja, verwijderen", type="primary", use_container_width=True):
+        verwijder_dienst(d["id"])
+        st.rerun()
+    if c2.button("Annuleren", use_container_width=True):
+        st.rerun()
+
+
 def beheer_kaart(d, alle, namen):
     codes = alle.get(d["id"], [])
     with st.container(border=True):
-        dienst_kop(d)
+        kop, tand = st.columns([5, 1], vertical_alignment="center")
+        with kop:
+            dienst_kop(d)
+        with tand:
+            with st.popover("⚙️"):
+                st.button("Dienst wijzigen", key=f"wijzig_{d['id']}",
+                          on_click=open_dialoog, args=("wijzig", d["id"]),
+                          use_container_width=True)
+                st.button("Dienst verwijderen", key=f"del_{d['id']}",
+                          on_click=open_dialoog, args=("verwijder", d["id"]),
+                          use_container_width=True)
         voortgang(len(codes), d["aantal"])
         st.caption("Ingeschreven: " + (", ".join(namen.get(c, c) for c in codes) if codes else "nog niemand"))
         st.caption(f"Inschrijven kan vanaf {mooie_datum(d['open_vanaf'])}")
-        with st.popover("Dienst verwijderen"):
-            st.write("Weet je het zeker? De inschrijvingen voor deze dienst verdwijnen ook.")
-            st.button("Ja, verwijderen", key=f"del_{d['id']}", type="primary",
-                      on_click=verwijder_dienst, args=(d["id"],))
+
+
+def pagina_komende_diensten():
+    st.subheader("Komende diensten")
+    vandaag = vandaag_nl()
+    diensten = haal_diensten()
+    alle = haal_alle_inschrijvingen()
+    namen = namen_map()
+
+    # open het gekozen venster (wijzigen of verwijderen), als er een gekozen is
+    dialoog = st.session_state.pop("dialoog", None)
+    if dialoog:
+        soort, dienst_id = dialoog
+        d = next((x for x in diensten if x["id"] == dienst_id), None)
+        if d:
+            n = len(alle.get(d["id"], []))
+            if soort == "wijzig":
+                dialoog_wijzigen(d, n)
+            else:
+                dialoog_verwijderen(d, n)
+
+    komend = [d for d in diensten if d["datum"] >= vandaag]
+    if not komend:
+        st.info("Nog geen komende diensten.")
+    for d in komend:
+        beheer_kaart(d, alle, namen)
 
 
 def pagina_start(voornaam: str):
@@ -533,16 +632,7 @@ def pagina_nieuwe_dienst():
             st.success("Dienst opgeslagen.")
 
 
-def pagina_komende_diensten():
-    st.subheader("Komende diensten")
-    vandaag = vandaag_nl()
-    alle = haal_alle_inschrijvingen()
-    namen = namen_map()
-    komend = [d for d in haal_diensten() if d["datum"] >= vandaag]
-    if not komend:
-        st.info("Nog geen komende diensten.")
-    for d in komend:
-        beheer_kaart(d, alle, namen)
+
 
 
 def pagina_alle_diensten():
