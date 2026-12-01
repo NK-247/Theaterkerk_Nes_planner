@@ -673,7 +673,7 @@ def pagina_alle_diensten():
 
 
 
- def open_vrijwilliger_dialoog(soort: str, code: str):
+def open_vrijwilliger_dialoog(soort: str, code: str):
     """Onthoudt welk venster (wachtwoord of verwijderen) bij welke vrijwilliger geopend moet worden."""
     st.session_state["dialoog_vrijwilliger"] = (soort, code)
 
