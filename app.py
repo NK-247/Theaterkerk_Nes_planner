@@ -268,20 +268,18 @@ def wijzig_code(oude_code: str, nieuwe_code: str):
     ])
 
 
-def wachtwoord_wijzigen(oude_code: str):
-    """Wordt aangeroepen door de knop 'Opslaan' bij Wachtwoord wijzigen."""
-    nieuw = st.session_state.get(f"nw_{oude_code}", "").strip()
+def wachtwoord_instellen(oude_code: str, nieuw: str):
+    """Geeft een foutmelding (tekst) terug, of None als het gelukt is."""
+    nieuw = nieuw.strip()
     if not nieuw:
-        st.session_state["beheer_melding"] = ("error", "Vul een nieuw wachtwoord in.")
-        return
+        return "Vul een nieuw wachtwoord in."
     bestaande = laad_gebruikers()
     if nieuw.lower() in bestaande["code_norm"].values and nieuw.lower() != oude_code.lower():
-        st.session_state["beheer_melding"] = ("error", "Dit wachtwoord is al in gebruik. Kies een ander.")
-        return
+        return "Dit wachtwoord is al in gebruik. Kies een ander."
     wijzig_code(oude_code, nieuw)
     if st.session_state["gebruiker"]["code"] == oude_code:  # de beheerder wijzigt zijn eigen wachtwoord
         st.session_state["gebruiker"]["code"] = nieuw
-    st.session_state["beheer_melding"] = ("success", "Het wachtwoord is gewijzigd.")
+    return None
 
 
 # diensten
@@ -674,12 +672,61 @@ def pagina_alle_diensten():
             )
 
 
+
+ def open_vrijwilliger_dialoog(soort: str, code: str):
+    """Onthoudt welk venster (wachtwoord of verwijderen) bij welke vrijwilliger geopend moet worden."""
+    st.session_state["dialoog_vrijwilliger"] = (soort, code)
+
+
+@st.dialog("Wachtwoord wijzigen")
+def dialoog_wachtwoord(persoon):
+    st.write(f"Nieuw wachtwoord voor **{persoon['naam']}**")
+    nieuw = st.text_input("Nieuw wachtwoord")
+    c1, c2 = st.columns(2)
+    if c1.button("Opslaan", type="primary", use_container_width=True):
+        fout = wachtwoord_instellen(persoon["code"], nieuw)
+        if fout:
+            st.error(fout)
+        else:
+            st.session_state["beheer_melding"] = (
+                "success", f"Het wachtwoord van {persoon['naam']} is gewijzigd.")
+            st.rerun()
+    if c2.button("Annuleren", use_container_width=True):
+        st.rerun()
+
+
+@st.dialog("Vrijwilliger verwijderen")
+def dialoog_verwijder_vrijwilliger(persoon):
+    st.write(f"Weet je zeker dat je **{persoon['naam']}** wilt verwijderen? "
+             f"De inschrijvingen van deze vrijwilliger verdwijnen ook.")
+    c1, c2 = st.columns(2)
+    if c1.button("Ja, verwijderen", type="primary", use_container_width=True):
+        verwijder_gebruiker(persoon["code"])
+        st.rerun()
+    if c2.button("Annuleren", use_container_width=True):
+        st.rerun()
+
+
 def pagina_vrijwilligers():
     st.subheader("Vrijwilligers")
 
     if "beheer_melding" in st.session_state:
         soort, tekst = st.session_state.pop("beheer_melding")
         (st.success if soort == "success" else st.error)(tekst)
+
+    gebruikers = laad_gebruikers()
+
+    # open het gekozen venster (wachtwoord wijzigen of verwijderen), als er een gekozen is
+    dialoog = st.session_state.pop("dialoog_vrijwilliger", None)
+    if dialoog:
+        soort, gekozen_code = dialoog
+        treffer = gebruikers[gebruikers["code"] == gekozen_code]
+        if not treffer.empty:
+            persoon = {"code": treffer.iloc[0]["code"], "naam": treffer.iloc[0]["naam"]}
+            if soort == "wachtwoord":
+                dialoog_wachtwoord(persoon)
+            else:
+                dialoog_verwijder_vrijwilliger(persoon)
 
     with st.expander("Nieuwe vrijwilliger toevoegen"):
         with st.form("nieuwe_gebruiker", clear_on_submit=True):
@@ -690,32 +737,31 @@ def pagina_vrijwilligers():
                                               use_container_width=True)
         if toevoegen:
             code = code.strip()
-            bestaande = laad_gebruikers()
             if not naam.strip() or not code:
                 st.error("Vul een naam en een wachtwoord in.")
-            elif code.lower() in bestaande["code_norm"].values:
+            elif code.lower() in gebruikers["code_norm"].values:
                 st.error("Deze code bestaat al. Kies een andere.")
             else:
                 voeg_gebruiker_toe(code, naam.strip(), rol)
                 st.success(f"{naam.strip()} is toegevoegd.")
 
     st.markdown("#### Huidige vrijwilligers")
-    for _, r in laad_gebruikers().iterrows():
+    eigen_code = st.session_state["gebruiker"]["code"]
+    for _, r in gebruikers.iterrows():
         with st.container(border=True):
-            st.markdown(f"**{r['naam']}**")
-            st.caption(r["rol"])
-            c1, c2 = st.columns(2)
-            with c1:
-                with st.popover("Wachtwoord wijzigen"):
-                    st.text_input(f"Nieuw wachtwoord voor {r['naam']}", key=f"nw_{r['code']}")
-                    st.button("Opslaan", key=f"nwknop_{r['code']}", type="primary",
-                              on_click=wachtwoord_wijzigen, args=(r["code"],))
-            with c2:
-                if r["code"] != st.session_state["gebruiker"]["code"]:
-                    with st.popover("Verwijderen"):
-                        st.write(f"Weet je zeker dat je {r['naam']} wilt verwijderen?")
-                        st.button("Ja, verwijderen", key=f"delg_{r['code']}", type="primary",
-                                  on_click=verwijder_gebruiker, args=(r["code"],))
+            tekst, tand = st.columns([5, 1], vertical_alignment="center")
+            with tekst:
+                st.markdown(f"**{r['naam']}**")
+                st.caption(r["rol"])
+            with tand:
+                with st.popover("⚙️"):
+                    st.button("Wachtwoord wijzigen", key=f"gw_{r['code']}",
+                              on_click=open_vrijwilliger_dialoog, args=("wachtwoord", r["code"]),
+                              use_container_width=True)
+                    if r["code"] != eigen_code:
+                        st.button("Verwijderen", key=f"gv_{r['code']}",
+                                  on_click=open_vrijwilliger_dialoog, args=("verwijder", r["code"]),
+                                  use_container_width=True)
 
 
 # beheerder: menu en pagina kiezen
